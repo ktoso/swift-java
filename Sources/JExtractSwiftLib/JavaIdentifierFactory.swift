@@ -50,7 +50,6 @@ package struct JavaIdentifierFactory {
     self.resolvedNames = names
   }
 
-
   private static func resolveNames(
     for methods: [ExtractedFunc],
     inherited: [ExtractedFunc],
@@ -69,14 +68,24 @@ package struct JavaIdentifierFactory {
       reservedSignatures.insert(.init(javaName: inheritedJavaName, parameterTypes: parameterTypes(requirement)))
     }
 
-    for (baseName, group) in Dictionary(grouping: methods, by: javaBaseName) {
-      // Overloads with different parameter types can keep the same Java name:
-      //   func foo(a: Int)     -> foo(long)
-      //   func foo(b: String)  -> foo(String)
-      //
-      // Overloads that differ only in argument labels need disambiguation:
-      //   func foo(a: Int)     -> fooA(long)
-      //   func foo(b: Int)     -> fooB(long)
+    var groups: OrderedDictionary<String, [ExtractedFunc]> = [:]
+    for method in methods {
+      groups[javaBaseName(method), default: []].append(method)
+    }
+
+    // Overloads with different parameter types can keep the same Java name:
+    //   func foo(a: Int)     -> foo(long)
+    //   func foo(b: String)  -> foo(String)
+    //
+    // Overloads that differ only in argument labels need disambiguation:
+    //   func foo(a: Int)     -> fooA(long)
+    //   func foo(b: Int)     -> fooB(long)
+    var deferred: [(method: ExtractedFunc, baseName: String, hasDuplicateSignatures: Bool)] = []
+
+    // Pass 1: Resolve requirement witnesses and unconflicting natural names
+    // first so their names are reserved before disambiguated overloads pick
+    // suffixed or `_`-escaped names.
+    for (baseName, group) in groups {
       let hasDuplicateSignatures = group.count > 1 && Set(group.map(parameterTypes)).count < group.count
       for method in group {
         if let requirement = requirements[baseName]?.first(where: method.satisfies) {
@@ -84,23 +93,36 @@ package struct JavaIdentifierFactory {
           continue
         }
 
-        func conflicts(_ name: String) -> Bool {
-          if reservedSignatures.isEmpty {
-            return false // Fast path for types without inherited requirements.
-          }
-          return reservedSignatures.contains(.init(javaName: name, parameterTypes: parameterTypes(method)))
+        let name = safeMethodName(baseName)
+        let signature = MethodSignature(javaName: name, parameterTypes: parameterTypes(method))
+        if !hasDuplicateSignatures && name == baseName && !reservedSignatures.contains(signature) {
+          names[method] = name
+          reservedSignatures.insert(signature)
+        } else {
+          deferred.append((method, baseName, hasDuplicateSignatures))
         }
-
-        var name = safeMethodName(baseName)
-        if hasDuplicateSignatures || conflicts(name) {
-          name = safeMethodName(baseName + paramsSuffix(method))
-        }
-        // An unlabeled overload may still have the inherited name after suffixing.
-        while conflicts(name) {
-          name += "_"
-        }
-        names[method] = name
       }
+    }
+
+    // Pass 2: Disambiguate remaining overloads against all inherited and local
+    // signatures reserved so far.
+    for (method, baseName, hasDuplicateSignatures) in deferred {
+      let paramTypes = parameterTypes(method)
+      func conflicts(_ name: String) -> Bool {
+        reservedSignatures.contains(.init(javaName: name, parameterTypes: paramTypes))
+      }
+
+      var name = safeMethodName(baseName)
+      if hasDuplicateSignatures || conflicts(name) {
+        name = safeMethodName(baseName + paramsSuffix(method))
+      }
+      // An unlabeled overload, keyword escape, or colliding suffix may still
+      // match an already-reserved signature after suffixing.
+      while conflicts(name) {
+        name += "_"
+      }
+      names[method] = name
+      reservedSignatures.insert(.init(javaName: name, parameterTypes: paramTypes))
     }
   }
 

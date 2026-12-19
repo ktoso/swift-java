@@ -900,4 +900,77 @@ final class MethodImportTests {
       ]
     )
   }
+
+  @Test("JNI: An unlabeled overload avoids colliding with a sibling underscore-suffixed method")
+  func unlabeledOverloadAvoidsSiblingUnderscoreMethod() throws {
+    try assertOutput(
+      input: """
+        public protocol Parent {
+          func value(number: Int64) -> Int64
+        }
+        public struct Concrete: Parent {
+          public func value(number: Int64) -> Int64
+          public func value(_ text: Int64) -> Int64
+          public func value_(other: Int64) -> Int64
+        }
+        """,
+      .jni,
+      .java,
+      expectedChunks: [
+        "public long value(long number) {",
+        "public long value_(long other) {",
+        "public long value__(long text) {",
+      ]
+    )
+  }
+
+  @Test("Disambiguated overloads avoid colliding with existing natural method names", arguments: [JExtractGenerationMode.jni, .ffm])
+  func disambiguatedOverloadAvoidsExistingNaturalName(mode: JExtractGenerationMode) throws {
+    try assertOutput(
+      input: """
+        public func value(a: Int64) -> Int64
+        public func value(b: Int64) -> Int64
+        public func valueA(_ x: Int64) -> Int64
+        """,
+      mode,
+      .java,
+      expectedChunks: [
+        "public static long valueA(long x)",
+        "public static long valueA_(long a)",
+        "public static long valueB(long b)",
+      ]
+    )
+  }
+
+  @Test("Overloads with identical label suffixes are disambiguated", arguments: [JExtractGenerationMode.jni, .ffm])
+  func collidingParamSuffixesAreDisambiguated(mode: JExtractGenerationMode) throws {
+    try assertOutput(
+      input: """
+        public func combine(a: Int64, _ b: Int64) -> Int64
+        public func combine(_ a: Int64, a b: Int64) -> Int64
+        """,
+      mode,
+      .java,
+      expectedChunks: [
+        "public static long combineA(long a, long b)",
+        "public static long combineA_(long a, long b)",
+      ]
+    )
+  }
+
+  @Test("Keyword-escaped method avoids colliding with an existing underscore-suffixed method", arguments: [JExtractGenerationMode.jni, .ffm])
+  func keywordEscapeAvoidsExistingUnderscoreMethod(mode: JExtractGenerationMode) throws {
+    try assertOutput(
+      input: """
+        public func `default`() -> Int64
+        public func default_() -> Int64
+        """,
+      mode,
+      .java,
+      expectedChunks: [
+        "public static long default_()",
+        "public static long default__()",
+      ]
+    )
+  }
 }
